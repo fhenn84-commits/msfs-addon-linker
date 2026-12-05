@@ -249,7 +249,9 @@ class Fenetre(Gtk.Window):
         bouton = Gtk.Button(label="Déplacer vers le stock (un lien reste dans Community)")
         bouton.connect("clicked", self.on_deplacer_selection)
         barre.pack_start(bouton, False, False, 0)
-
+        bouton2 = Gtk.Button(label="Remettre dans Community (sans lien)")
+        bouton2.connect("clicked", self.on_remettre_selection)
+        barre.pack_start(bouton2, False, False, 0)
         boite = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         boite.pack_start(barre_filtre, False, False, 0)
         boite.pack_start(barre, False, False, 0)
@@ -623,6 +625,52 @@ class Fenetre(Gtk.Window):
             self.afficher_erreur("\n".join(erreurs))
         else:
             self.afficher_info(str(len(a_deplacer)) + " mod(s) déplacé(s) vers le stock.")
+        self.maj_compteur()
+    def on_remettre_selection(self, bouton):
+        selection = self.vue.get_selection()
+        modele, chemins = selection.get_selected_rows()
+        reperes = [self.repere_depuis_chemin(chemin) for chemin in chemins]
+        a_remettre = []
+        ignores = 0
+        for r in reperes:
+            etat = self.magasin.get_value(r, COL_ETAT)
+            nom = self.magasin.get_value(r, COL_NOM)
+            if etat == "actif (réel)" or "/" in nom:
+                ignores += 1
+                continue
+            a_remettre.append(r)
+        note = ""
+        if ignores:
+            note = (
+                "\n(" + str(ignores) + " mod(s) ignoré(s) : déjà dans "
+                "Community, ou livrées internes.)"
+            )
+        if not a_remettre:
+            self.afficher_info(
+                "Aucun mod à remettre : choisis des mods « Déplacé – actif » "
+                "ou « Déplacé – inactif »." + note
+            )
+            return
+        question = (
+            "Remettre " + str(len(a_remettre)) + " mod(s) dans Community, "
+            "sans lien ?\nLeur dossier sort du stock et ils deviennent actifs."
+            + note
+        )
+        if not self.confirmer(question):
+            return
+        erreurs = []
+        for repere in a_remettre:
+            nom = self.magasin.get_value(repere, COL_NOM)
+            try:
+                liens.remettre_dans_community(nom)
+                self.definir_etat(repere, "actif (réel)", True)
+                self.magasin.set_value(repere, COL_CHEMIN, moteur.chemins(nom)[0])
+            except Exception as erreur:
+                erreurs.append(nom + " : " + str(erreur))
+        if erreurs:
+            self.afficher_erreur("\n".join(erreurs))
+        else:
+            self.afficher_info(str(len(a_remettre)) + " mod(s) remis dans Community.")
         self.maj_compteur()
 
     # ----- Onglet Paramètres -----

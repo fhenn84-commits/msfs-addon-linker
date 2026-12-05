@@ -175,3 +175,23 @@ def changer_categorie(nom, nouvelle):
             pass
     if actif:
         creer_jonction(lien, destination)
+
+
+def remettre_dans_community(nom):
+    # Mod du stock : supprime son lien dans Community (s'il existe),
+    # puis remet le vrai dossier à la place.
+    if "/" in nom:
+        raise ValueError("Livrée interne : non géré pour l'instant : " + nom)
+    source = moteur.trouver_dans_stock(nom)
+    if not source:
+        raise FileNotFoundError("Absent du stock : " + nom)
+    lien = os.path.join(moteur.COMMUNITY, nom)
+    if os.path.lexists(lien):
+        _supprimer_lien(lien)
+    shutil.move(source, lien)
+    ancien_dossier = os.path.dirname(source)
+    if os.path.abspath(ancien_dossier) != os.path.abspath(moteur.STOCK):
+        try:
+            os.rmdir(ancien_dossier)  # supprimé seulement s'il est vide
+        except OSError:
+            pass
