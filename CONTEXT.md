@@ -4,7 +4,7 @@
 
 ## 1. Objectif
 
-Outil GTK pour MSFS 2020 sous Linux, inspiré du *MSFS Addons Linker 2020/2024* de bad2000 (flightsim.to). Les mods sont déplacés hors du dossier Community (disque NTFS) vers un stock rangé par catégories, et remplacés par des liens, activables et désactivables à la demande. Compatibilité visée avec le Linker de bad2000 sous Windows. MSFS 2024 : non possédé, donc non testable.
+Outil GTK pour MSFS 2020 sous Linux, inspiré du *MSFS Addons Linker 2020/2024* de bad2000 (flightsim.to). Les mods sont déplacés hors du dossier Community (disque NTFS) vers un stock rangé par catégories, et remplacés par des liens, activables et désactivables à la demande. Compatibilité visée avec le Linker de bad2000 sous Windows. MSFS 2024 : non possédé, donc non testable. L'outil doit aussi fonctionner pour les utilisateurs qui n'ont MSFS 2020 que sous Linux via Steam, quel que soit le système de fichiers de Community (NTFS, ext4...) : jonctions Windows sur NTFS, liens symboliques ailleurs.
 
 Demandes initiales encore à traiter : carte du monde pour les scenery (voir §7).
 
@@ -36,12 +36,15 @@ Demandes initiales encore à traiter : carte du monde pour les scenery (voir §7
 8. **PMDG** : les paquets `pmdg-aircraft-*-liveries` contiennent les livrées officielles (noms contenant `_or_`) et des livrées tierces (flightsim.to) dans `SimObjects/Airplanes`. Les livrées tierces peuvent être liées une par une (jonction dans le dossier PMDG, cible dans `STOCK/_<paquet>/<livrée>`) : MSFS les accepte. Leur clé interne est le chemin relatif (`pmdg-aircraft-77f-liveries/SimObjects/Airplanes/<livrée>`).
 9. **Linker de bad2000** (Windows) : ses « dossiers personnalisés » sont de vrais sous-dossiers de la bibliothèque, d'où le stock rangé par catégories. Il reconnaît les jonctions (même créées depuis Linux) et ignore les liens Interix. Il affiche `_pmdg-...` comme un dossier. Un utilisateur a signalé que « Launch Simulator » peut nettoyer Community : ne pas le tester sur le vrai Community. Réglages du Linker : `C:\ProgramData\msfs addons linker`.
 10. Les paquets gérés par des installateurs externes (PMDG Operations Center, FlyByWire) peuvent remplacer un lien par un vrai dossier à la mise à jour : protégés par défaut.
+11. **Disques Linux (ext4, etc.)** : le type de disque est lu dans `/proc/mounts` (`liens.type_de_disque`, `liens.est_ntfs`). Hors NTFS (`fuseblk`, `ntfs`, `ntfs3`), `creer_jonction` crée un lien symbolique ordinaire vers le chemin réel du mod : pas de lettre de disque, pas d'obligation d'avoir le stock sur le même disque. Cycle ranger / désactiver / activer / remettre testé sur un faux Community en ext4 ; **non testé avec MSFS lui-même**.
+12. **Community Steam/Proton** : `<Steam>/steamapps/compatdata/1250410/pfx/drive_c/users/steamuser/AppData/Roaming/Microsoft Flight Simulator/Packages/Community`, avec `<Steam>` = `~/.local/share/Steam`, `~/.steam/steam` ou `~/.var/app/com.valvesoftware.Steam/data/Steam` (Flatpak). `config.chercher_community()` le cherche ; s'il est trouvé, il remplace les chemins par défaut, et le stock par défaut devient `~/MSFS_Addons_Stock`. Les réglages enregistrés restent prioritaires.
 
 ## 5. Architecture (dossier du projet)
 
 - `gui.py` : fenêtre GTK 3 (onglets Mods et Paramètres), filtres à choix multiples (`SelecteurMultiple`), zoom des images (double-clic ou survol), clic droit pour verrouiller/déverrouiller, bouton de déplacement vers le stock.
 - `moteur.py` : lecture de Community et du stock, catégories automatiques, états (`actif (réel)`, `actif (lien)`, `inactif`), livrées internes PMDG, `chemins(nom)`.
 - `liens.py` : `creer_jonction`, `activer`, `desactiver`, `ranger_en_stock(nom, categorie)`, `changer_categorie`, `recreer_lien`, `destination_stock`.
+- (ajouts de `config.py`) `chercher_community()` : trouve le Community d'une installation Steam/Proton (Steam classique ou Flatpak) ; `charger()` l'utilise comme valeur par défaut, les réglages enregistrés restent prioritaires. `moteur.py` crée le stock au premier lancement si Community existe. `gui.py` : bouton « Remettre dans Community (sans lien) » (`on_remettre_selection`), qui ignore les mods déjà dans Community et les livrées internes PMDG.
 - `config.py` : réglages dans `~/.config/addon-linker/config.json` (`community`, `stock`, `lettre_windows`, `zoom_mode`, `zoom_delai`, `ignorer_protection`) et `categories.json` (catégories choisies à la main pour les mods pas encore déplacés).
 - `protection.py` : `proteges.json` (`manuel`, `debloques`) et préfixes automatiques `pmdg-aircraft-`, `flybywire-aircraft-`, `flybywire-externaltools-`.
 - `miniatures.py` : recherche des images.
@@ -56,7 +59,11 @@ Lecture et classement de tous les mods, miniatures et zoom, filtres, activation 
 
 À ce jour, seuls une dizaine de mods (livrées Air Austral et deux livrées PMDG) ont été déplacés dans le stock ; les autres sont encore des vrais dossiers dans Community.
 
+Ajouts du 5 décembre 2026 : bouton « Remettre dans Community » (testé sur le disque NTFS) ; prise en charge des disques Linux avec liens symboliques et détection du Community Steam/Proton (cycle ranger / désactiver / activer / remettre testé sur un faux Community en ext4, pas encore dans MSFS).
+
 ## 7. Reste à faire
+- **Tester MSFS 2020 réellement installé sur un disque Linux (ext4)** avec les liens symboliques : on ne sait pas encore si MSFS les accepte sous Proton. Chercher un testeur et noter le résultat dans le README.
+- **Autres bibliothèques Steam** : `chercher_community()` ne regarde que les emplacements Steam par défaut. À faire : lire `steamapps/libraryfolders.vdf` pour trouver les bibliothèques sur d'autres disques, et ajouter un bouton « Chercher » dans les Paramètres.
 
 1. Déplacer le reste des mods par lots (en commençant par les livrées, en vérifiant dans MSFS), puis vérifier le résultat côté Windows avec le Linker.
 2. **Carte du monde pour les scenery** : les manifests n'ont pas de coordonnées ; idée : deviner le code ICAO dans le nom ou titre du mod et le situer avec la base publique OurAirports (`airports.csv`), sur une carte du monde dessinée dans GTK.
