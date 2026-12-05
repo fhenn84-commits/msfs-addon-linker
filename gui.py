@@ -14,6 +14,7 @@ import config
 import liens
 import miniatures
 import moteur
+import onglet_carte
 import protection
 
 (COL_ACTIF, COL_TITRE, COL_CAT, COL_ETAT, COL_CREATEUR, COL_NOM,
@@ -145,6 +146,7 @@ class Fenetre(Gtk.Window):
 
         onglets = Gtk.Notebook()
         onglets.append_page(self.creer_onglet_mods(), Gtk.Label(label="Mods"))
+        onglets.append_page(onglet_carte.OngletCarte(), Gtk.Label(label="Carte"))
         onglets.append_page(
             self.creer_onglet_parametres(), Gtk.Label(label="Paramètres")
         )
