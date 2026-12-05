@@ -1,0 +1,256 @@
+#!/usr/bin/env python3
+# Moteur de l'Addon Linker : scan des mods et catégories (lecture seule).
+import json
+import os
+import re
+from collections import Counter
+
+import config
+
+_reglages = config.charger()
+COMMUNITY = _reglages["community"]
+STOCK = _reglages["stock"]
+
+# Livrées officielles PMDG : gérées par PMDG, on ne les touche pas.
+OFFICIELLE = re.compile(r"_or_")
+
+
+def lire_manifest(dossier):
+    chemin = os.path.join(dossier, "manifest.json")
+    try:
+        with open(chemin, encoding="utf-8-sig") as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def trouver_sous_dossier(parent, nom):
+    # Cherche un sous-dossier sans tenir compte des majuscules (AirPlanes, Airplanes...).
+    try:
+        for entree in os.scandir(parent):
+            if entree.is_dir() and entree.name.lower() == nom.lower():
+                return entree.path
+    except OSError:
+        pass
+    return None
+
+
+def dossier_airplanes(chemin_paquet):
+    simobjects = trouver_sous_dossier(chemin_paquet, "SimObjects")
+    if simobjects:
+        return trouver_sous_dossier(simobjects, "Airplanes")
+    return None
+
+
+def est_conteneur(nom):
+    # Paquets PMDG de livrées, dans lesquels on peut ranger des livrées une par une.
+    n = nom.lower()
+    return n.startswith("pmdg-aircraft-") and n.endswith("-liveries")
+
+
+def trouver_dans_stock(nom):
+    # Cherche un mod dans le stock : à la racine, ou dans un dossier de catégorie.
+    direct = os.path.join(STOCK, nom)
+    if os.path.isdir(direct):
+        return direct
+    try:
+        for entree in os.scandir(STOCK):
+            if entree.is_dir() and not entree.name.startswith("_"):
+                candidat = os.path.join(entree.path, nom)
+                if os.path.isdir(candidat):
+                    return candidat
+    except OSError:
+        pass
+    return None
+
+
+def categorie_du_stock(chemin_stock):
+    # Nom du dossier de catégorie qui contient le mod, ou None s'il est à la racine.
+    parent = os.path.dirname(os.path.abspath(chemin_stock))
+    if parent == os.path.abspath(STOCK):
+        return None
+    return os.path.basename(parent)
+
+
+def lister_stock():
+    # Renvoie (nom, chemin, catégorie du dossier ou None) pour chaque mod du stock.
+    resultats = []
+    for entree in sorted(os.scandir(STOCK), key=lambda e: e.name.lower()):
+        if not entree.is_dir() or entree.name.startswith("_"):
+            continue
+        if os.path.isfile(os.path.join(entree.path, "manifest.json")):
+            resultats.append((entree.name, entree.path, None))
+        else:
+            for sous in sorted(os.scandir(entree.path), key=lambda e: e.name.lower()):
+                if sous.is_dir():
+                    resultats.append((sous.name, sous.path, entree.name))
+    return resultats
+
+
+def chemins(nom):
+    # Renvoie (chemin dans Community, chemin dans le stock) pour un mod.
+    parties = nom.split("/")
+    actif = os.path.join(COMMUNITY, nom)
+    if len(parties) == 1:
+        return actif, trouver_dans_stock(nom) or os.path.join(STOCK, nom)
+    return actif, os.path.join(STOCK, "_" + parties[0], parties[-1])
+
+
+def contient_modele_de_vol(dossier_airplanes_):
+    # Un vrai avion contient un flight_model.cfg, une simple livrée non.
+    try:
+        for sous in os.scandir(dossier_airplanes_):
+            if not sous.is_dir():
+                continue
+            for fichier in os.scandir(sous.path):
+                if fichier.name.lower() == "flight_model.cfg":
+                    return True
+    except OSError:
+        pass
+    return False
+
+
+def categorie_auto(chemin, manifest):
+    type_contenu = (manifest.get("content_type") or "").upper()
+    if type_contenu == "SCENERY":
+        return "Scenery"
+    if type_contenu == "LIVERY":
+        return "Livrées"
+    if type_contenu == "INSTRUMENTS":
+        return "Instruments"
+    if type_contenu in ("TOOL", "MISC", "MOD"):
+        return "Outils et divers"
+    if type_contenu == "SOUND SET":
+        return "Sons"
+    # AIRCRAFT et types inconnus : on regarde l'intérieur du dossier.
+    airplanes = dossier_airplanes(chemin)
+    if airplanes:
+        if contient_modele_de_vol(airplanes):
+            return "Avions"
+        return "Livrées"
+    if trouver_sous_dossier(chemin, "html_ui"):
+        return "Instruments"
+    if trouver_sous_dossier(chemin, "scenery"):
+        return "Scenery"
+    return "À classer"
+
+
+def _ajouter_interne(mods, choix, paquet, airplanes, nom, etat):
+    # Livrée rangée à l'intérieur d'un paquet PMDG de livrées.
+    dossier_actif = os.path.join(airplanes, nom)
+    cle = os.path.relpath(dossier_actif, COMMUNITY)
+    if etat == "inactif":
+        chemin = os.path.join(STOCK, "_" + paquet, nom)
+    else:
+        chemin = dossier_actif
+    mods.append({
+        "nom": cle,
+        "chemin": chemin,
+        "titre": nom + "  [" + paquet + "]",
+        "createur": "",
+        "type": "LIVERY",
+        "categorie": choix.get(cle) or "Livrées",
+        "etat": etat,
+    })
+
+
+def lister_mods():
+    mods = []
+    deja_vus = set()
+    choix = config.charger_categories()
+
+    # 1) Mods présents dans Community (vrais dossiers ou liens).
+    for nom in sorted(os.listdir(COMMUNITY), key=str.lower):
+        chemin = os.path.join(COMMUNITY, nom)
+        if not os.path.isdir(chemin):
+            continue
+        manifest = lire_manifest(chemin) or {}
+        dossier_categorie = None
+        if os.path.islink(chemin):
+            etat = "actif (lien)"
+            dans_stock = trouver_dans_stock(nom)
+            if dans_stock:
+                dossier_categorie = categorie_du_stock(dans_stock)
+        else:
+            etat = "actif (réel)"
+        categorie = (
+            dossier_categorie or choix.get(nom) or categorie_auto(chemin, manifest)
+        )
+        deja_vus.add(nom)
+        mods.append({
+            "nom": nom,
+            "chemin": chemin,
+            "titre": manifest.get("title", nom),
+            "createur": manifest.get("creator", ""),
+            "type": manifest.get("content_type", ""),
+            "categorie": categorie,
+            "etat": etat,
+        })
+
+    # 2) Mods rangés dans le stock et désactivés.
+    for nom, chemin, dossier_categorie in lister_stock():
+        if nom in deja_vus:
+            continue
+        deja_vus.add(nom)
+        manifest = lire_manifest(chemin) or {}
+        categorie = (
+            dossier_categorie or choix.get(nom) or categorie_auto(chemin, manifest)
+        )
+        mods.append({
+            "nom": nom,
+            "chemin": chemin,
+            "titre": manifest.get("title", nom),
+            "createur": manifest.get("creator", ""),
+            "type": manifest.get("content_type", ""),
+            "categorie": categorie,
+            "etat": "inactif",
+        })
+
+    # 3) Livrées non officielles à l'intérieur des paquets PMDG de livrées.
+    for paquet in sorted(os.listdir(COMMUNITY), key=str.lower):
+        chemin_paquet = os.path.join(COMMUNITY, paquet)
+        if not est_conteneur(paquet) or not os.path.isdir(chemin_paquet):
+            continue
+        airplanes = dossier_airplanes(chemin_paquet)
+        if not airplanes:
+            continue
+        for entree in sorted(os.scandir(airplanes), key=lambda e: e.name.lower()):
+            if not entree.is_dir() or OFFICIELLE.search(entree.name):
+                continue
+            etat = "actif (lien)" if entree.is_symlink() else "actif (réel)"
+            _ajouter_interne(mods, choix, paquet, airplanes, entree.name, etat)
+
+    # 4) Livrées internes rangées dans le stock (désactivées).
+    for dossier in sorted(os.listdir(STOCK), key=str.lower):
+        chemin_dossier = os.path.join(STOCK, dossier)
+        if not dossier.startswith("_") or not os.path.isdir(chemin_dossier):
+            continue
+        paquet = dossier[1:]
+        airplanes = dossier_airplanes(os.path.join(COMMUNITY, paquet))
+        if not airplanes:
+            continue
+        for nom in sorted(os.listdir(chemin_dossier), key=str.lower):
+            if not os.path.isdir(os.path.join(chemin_dossier, nom)):
+                continue
+            if os.path.lexists(os.path.join(airplanes, nom)):
+                continue  # déjà listée (lien actif)
+            _ajouter_interne(mods, choix, paquet, airplanes, nom, "inactif")
+
+    return mods
+
+
+if __name__ == "__main__":
+    mods = lister_mods()
+    compte = Counter((m["categorie"], m["etat"]) for m in mods)
+    for (categorie, etat), n in sorted(compte.items()):
+        print(f"{categorie:18} {etat:14} {n}")
+    print()
+    print("À classer :")
+    for m in mods:
+        if m["categorie"] == "À classer":
+            print("  " + m["nom"])
+    print()
+    print("Livrées internes aux paquets PMDG :")
+    for m in mods:
+        if "/" in m["nom"]:
+            print("  " + m["etat"] + " | " + m["titre"])

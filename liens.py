@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+# Actions de l'Addon Linker : activer, désactiver, déplacer, changer de catégorie.
+# Les liens créés sont des jonctions Windows (compatibles avec Windows et le Linker de bad2000).
+import os
+import re
+import shutil
+import struct
+import time
+
+import config
+import moteur
+
+CARACTERES_INTERDITS = re.compile(r'[\\/:*?"<>|]')
+
+
+def nom_de_dossier(categorie):
+    # Nom de catégorie utilisable comme nom de dossier NTFS.
+    propre = CARACTERES_INTERDITS.sub("_", categorie).strip().rstrip(".")
+    return propre or "À classer"
+
+
+def _racine_montage(chemin):
+    chemin = os.path.realpath(chemin)
+    while not os.path.ismount(chemin):
+        chemin = os.path.dirname(chemin)
+    return chemin
+
+
+def _donnees_jonction(cible_windows):
+    substitut = ("\\??\\" + cible_windows + "\\").encode("utf-16-le")
+    affiche = cible_windows.encode("utf-16-le")
+    chemins = substitut + b"\x00\x00" + affiche + b"\x00\x00"
+    corps = struct.pack(
+        "<HHHH", 0, len(substitut), len(substitut) + 2, len(affiche)
+    ) + chemins
+    return struct.pack("<IHH", 0xA0000003, len(corps), 0) + corps
+
+
+def _attendre_lien(chemin, delai=2.5):
+    # Le système met environ 1 seconde à reconnaître une jonction toute neuve.
+    fin = time.time() + delai
+    while time.time() < fin:
+        if os.path.islink(chemin):
+            return True
+        time.sleep(0.1)
+    return os.path.islink(chemin)
+
+
+def creer_jonction(lien, cible):
+    racine = _racine_montage(cible)
+    if _racine_montage(os.path.dirname(lien)) != racine:
+        raise OSError("Le stock et Community doivent être sur le même disque NTFS.")
+    lettre = config.charger().get("lettre_windows", "E:")
+    relatif = os.path.relpath(os.path.realpath(cible), racine).replace("/", "\\")
+    cible_windows = lettre + "\\" + relatif
+    os.mkdir(lien)
+    try:
+        os.setxattr(
+            lien, "system.ntfs_reparse_data",
+            _donnees_jonction(cible_windows), follow_symlinks=False,
+        )
+    except OSError:
+        os.rmdir(lien)
+        raise
+    _attendre_lien(lien)
+
+
+def _supprimer_lien(chemin):
+    # Supprime un lien, en attendant qu'il soit reconnu s'il vient d'être créé.
+    if _attendre_lien(chemin):
+        os.unlink(chemin)
+    else:
+        raise OSError(
+            "Le lien n'est pas encore reconnu par le système, réessaie dans "
+            "quelques secondes : " + os.path.basename(chemin)
+        )
+
+
+def _dans_stock(nom):
+    if "/" in nom:
+        return os.path.lexists(destination_stock(nom))
+    return bool(moteur.trouver_dans_stock(nom))
+
+
+def categorie_par_defaut(nom):
+    # Catégorie d'un vrai dossier de Community : choix de l'utilisateur, sinon automatique.
+    chemin = os.path.join(moteur.COMMUNITY, nom)
+    manifest = moteur.lire_manifest(chemin) or {}
+    return config.charger_categories().get(nom) or moteur.categorie_auto(chemin, manifest)
+
+
+def destination_stock(nom, categorie=None):
+    # Où ranger un mod dans le stock.
+    parties = nom.split("/")
+    if len(parties) > 1:
+        return os.path.join(moteur.STOCK, "_" + parties[0], parties[-1])
+    categorie = categorie or categorie_par_defaut(nom)
+    return os.path.join(moteur.STOCK, nom_de_dossier(categorie), nom)
+
+
+def activer(nom):
+    # Mod du stock : crée dans Community une jonction vers lui.
+    lien, source = moteur.chemins(nom)
+    if not os.path.isdir(source):
+        raise FileNotFoundError("Absent du stock : " + nom)
+    if os.path.lexists(lien):
+        raise FileExistsError("Déjà présent dans Community : " + nom)
+    creer_jonction(lien, source)
+
+
+def desactiver(nom):
+    # Lien : on le supprime (le mod reste dans le stock).
+    # Vrai dossier : on le range dans le stock, sans lien.
+    chemin = os.path.join(moteur.COMMUNITY, nom)
+    if os.path.islink(chemin):
+        os.unlink(chemin)
+    elif os.path.lexists(chemin) and _dans_stock(nom):
+        # Le mod est déjà dans le stock : c'est forcément un lien pas encore reconnu.
+        _supprimer_lien(chemin)
+    elif os.path.isdir(chemin):
+        destination = destination_stock(nom)
+        os.makedirs(os.path.dirname(destination), exist_ok=True)
+        shutil.move(chemin, destination)
+    else:
+        raise FileNotFoundError("Absent de Community : " + nom)
+
+
+def ranger_en_stock(nom, categorie=None):
+    # Vrai dossier de Community : déplacé dans le stock, remplacé par une jonction.
+    chemin = os.path.join(moteur.COMMUNITY, nom)
+    if os.path.islink(chemin) or not os.path.isdir(chemin):
+        raise ValueError("Ce n'est pas un vrai dossier de Community : " + nom)
+    if _dans_stock(nom):
+        raise FileExistsError("Déjà présent dans le stock : " + nom)
+    destination = destination_stock(nom, categorie)
+    os.makedirs(os.path.dirname(destination), exist_ok=True)
+    shutil.move(chemin, destination)
+    activer(nom)
+
+
+def recreer_lien(nom):
+    # Remplace un ancien lien par une jonction Windows vers le même mod du stock.
+    lien, source = moteur.chemins(nom)
+    if not os.path.lexists(lien):
+        raise ValueError("Ce n'est pas un lien : " + nom)
+    if not os.path.isdir(source):
+        raise FileNotFoundError("Absent du stock : " + nom)
+    _supprimer_lien(lien)
+    creer_jonction(lien, source)
+
+
+def changer_categorie(nom, nouvelle):
+    # Déplace un mod rangé dans le dossier de la nouvelle catégorie.
+    if "/" in nom:
+        raise ValueError("Catégorie non modifiable pour une livrée interne : " + nom)
+    source = moteur.trouver_dans_stock(nom)
+    if not source:
+        raise ValueError("Ce mod n'est pas dans le stock : " + nom)
+    destination = os.path.join(moteur.STOCK, nom_de_dossier(nouvelle), nom)
+    if os.path.abspath(source) == os.path.abspath(destination):
+        return
+    if os.path.lexists(destination):
+        raise FileExistsError("Déjà présent dans cette catégorie : " + nom)
+    lien = os.path.join(moteur.COMMUNITY, nom)
+    actif = os.path.lexists(lien)
+    if actif:
+        _supprimer_lien(lien)
+    os.makedirs(os.path.dirname(destination), exist_ok=True)
+    shutil.move(source, destination)
+    ancien_dossier = os.path.dirname(source)
+    if os.path.abspath(ancien_dossier) != os.path.abspath(moteur.STOCK):
+        try:
+            os.rmdir(ancien_dossier)  # supprimé seulement s'il est vide
+        except OSError:
+            pass
+    if actif:
+        creer_jonction(lien, destination)

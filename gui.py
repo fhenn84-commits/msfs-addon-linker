@@ -1,0 +1,777 @@
+#!/usr/bin/env python3
+# Fenêtre de l'Addon Linker : mods (images, zoom, filtres, protection, déplacement) et paramètres.
+import os
+import re
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gdk, GdkPixbuf, GLib, Gtk
+
+import config
+import liens
+import miniatures
+import moteur
+import protection
+
+(COL_ACTIF, COL_TITRE, COL_CAT, COL_ETAT, COL_CREATEUR, COL_NOM,
+ COL_IMAGE, COL_CHEMIN, COL_ETAT_AFF, COL_PROTEGE) = range(10)
+CATEGORIES_DE_BASE = (
+    "Avions", "Livrées", "Scenery", "Instruments", "Sons",
+    "Outils et divers", "À classer",
+)
+LIBELLES_ETAT = {
+    "actif (réel)": "Dans Community",
+    "actif (lien)": "Déplacé – actif",
+    "inactif": "Déplacé – inactif",
+}
+OPTIONS_ETATS = (
+    "Dans Community", "Déplacé – actif", "Déplacé – inactif", "Non déplaçables",
+)
+ZOOM_MODES = ("Double-clic", "Survol", "Les deux", "Désactivé")
+LARGEUR_IMAGE = 96
+HAUTEUR_IMAGE = 54
+ZOOM_MAX_LARGEUR = 800
+ZOOM_MAX_HAUTEUR = 450
+
+
+def etat_affiche(etat, protege):
+    texte = LIBELLES_ETAT.get(etat, etat)
+    if protege:
+        texte += " [non déplaçable]"
+    return texte
+
+
+class SelecteurMultiple(Gtk.MenuButton):
+    # Bouton qui ouvre une liste de cases à cocher (choix multiples).
+    def __init__(self, texte_tout, pluriel, rappel):
+        super().__init__()
+        self.texte_tout = texte_tout
+        self.pluriel = pluriel
+        self.rappel = rappel
+        self.cases = {}
+        self.choisis = set()
+        self.maj_en_cours = False
+
+        self.boite_cases = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        defilement = Gtk.ScrolledWindow()
+        defilement.set_min_content_height(160)
+        defilement.set_max_content_height(340)
+        defilement.set_propagate_natural_height(True)
+        defilement.set_propagate_natural_width(True)
+        defilement.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        defilement.add(self.boite_cases)
+        bouton = Gtk.Button(label="Tout afficher")
+        bouton.connect("clicked", self.on_effacer)
+        conteneur = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=8)
+        conteneur.pack_start(defilement, True, True, 0)
+        conteneur.pack_start(bouton, False, False, 0)
+        conteneur.show_all()
+        popover = Gtk.Popover()
+        popover.add(conteneur)
+        self.set_popover(popover)
+        self.maj_libelle()
+
+    def definir_options(self, options):
+        for enfant in self.boite_cases.get_children():
+            self.boite_cases.remove(enfant)
+        self.cases = {}
+        self.choisis &= set(options)
+        for option in options:
+            case = Gtk.CheckButton(label=option)
+            case.set_active(option in self.choisis)
+            case.connect("toggled", self.on_case, option)
+            self.boite_cases.pack_start(case, False, False, 0)
+            self.cases[option] = case
+        self.boite_cases.show_all()
+        self.maj_libelle()
+
+    def on_case(self, case, option):
+        if self.maj_en_cours:
+            return
+        if case.get_active():
+            self.choisis.add(option)
+        else:
+            self.choisis.discard(option)
+        self.maj_libelle()
+        self.rappel()
+
+    def on_effacer(self, bouton):
+        self.maj_en_cours = True
+        for case in self.cases.values():
+            case.set_active(False)
+        self.choisis.clear()
+        self.maj_en_cours = False
+        self.maj_libelle()
+        self.rappel()
+
+    def maj_libelle(self):
+        n = len(self.choisis)
+        if n == 0:
+            self.set_label(self.texte_tout)
+        elif n == 1:
+            self.set_label(next(iter(self.choisis)))
+        else:
+            self.set_label(str(n) + " " + self.pluriel)
+
+
+class Fenetre(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="MSFS Addon Linker")
+        self.set_default_size(1150, 700)
+        self.reglages = config.charger()
+        self.magasin = Gtk.ListStore(
+            bool, str, str, str, str, str, GdkPixbuf.Pixbuf, str, str, bool
+        )
+        self.categories = Gtk.ListStore(str)
+        self.cache_images = {}
+        self.cache_grandes = {}
+        self.texte_filtre = ""
+        self.cat_sel = set()
+        self.etat_sel = set()
+        self.maj_en_cours = False
+        self.minuteur_survol = None
+        self.cible_survol = None
+        self.position_survol = (0, 0)
+        self.popup_zoom = None
+
+        # magasin -> filtre -> tri : c'est le tri qui est affiché dans le tableau.
+        self.filtre = self.magasin.filter_new()
+        self.filtre.set_visible_func(self.est_visible)
+        self.tri = Gtk.TreeModelSort(model=self.filtre)
+        self.tri.set_sort_column_id(COL_TITRE, Gtk.SortType.ASCENDING)
+
+        onglets = Gtk.Notebook()
+        onglets.append_page(self.creer_onglet_mods(), Gtk.Label(label="Mods"))
+        onglets.append_page(
+            self.creer_onglet_parametres(), Gtk.Label(label="Paramètres")
+        )
+        self.add(onglets)
+        self.recharger()
+
+    # ----- Réglages -----
+    def mode_zoom(self):
+        return self.reglages.get("zoom_mode", "Les deux")
+
+    def delai_zoom(self):
+        try:
+            return float(self.reglages.get("zoom_delai", 5.0))
+        except (TypeError, ValueError):
+            return 5.0
+
+    def ignorer_protection(self):
+        return bool(self.reglages.get("ignorer_protection", False))
+
+    # ----- Onglet Mods -----
+    def creer_onglet_mods(self):
+        self.vue = Gtk.TreeView(model=self.tri)
+        self.vue.get_selection().set_mode(Gtk.SelectionMode.MULTIPLE)
+        self.vue.add_events(
+            Gdk.EventMask.POINTER_MOTION_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK
+        )
+        self.vue.connect("motion-notify-event", self.on_souris_bouge)
+        self.vue.connect("leave-notify-event", self.on_souris_sort)
+        self.vue.connect("button-press-event", self.on_clic_vue)
+        self.vue.connect("row-activated", self.on_ligne_activee)
+
+        case = Gtk.CellRendererToggle()
+        case.connect("toggled", self.on_case_cochee)
+        colonne = Gtk.TreeViewColumn("Actif", case, active=COL_ACTIF)
+        colonne.set_sort_column_id(COL_ACTIF)
+        self.vue.append_column(colonne)
+
+        colonne = Gtk.TreeViewColumn(
+            "Image", Gtk.CellRendererPixbuf(), pixbuf=COL_IMAGE
+        )
+        self.vue.append_column(colonne)
+
+        colonne = Gtk.TreeViewColumn("Mod", Gtk.CellRendererText(), text=COL_TITRE)
+        colonne.set_resizable(True)
+        colonne.set_sort_column_id(COL_TITRE)
+        self.vue.append_column(colonne)
+
+        rendu_categorie = Gtk.CellRendererCombo()
+        rendu_categorie.set_property("model", self.categories)
+        rendu_categorie.set_property("text-column", 0)
+        rendu_categorie.set_property("editable", True)
+        rendu_categorie.set_property("has-entry", True)
+        rendu_categorie.connect("edited", self.on_categorie_modifiee)
+        colonne = Gtk.TreeViewColumn("Catégorie", rendu_categorie, text=COL_CAT)
+        colonne.set_resizable(True)
+        colonne.set_sort_column_id(COL_CAT)
+        self.vue.append_column(colonne)
+
+        colonne = Gtk.TreeViewColumn("État", Gtk.CellRendererText(), text=COL_ETAT_AFF)
+        colonne.set_resizable(True)
+        colonne.set_sort_column_id(COL_ETAT_AFF)
+        self.vue.append_column(colonne)
+
+        colonne = Gtk.TreeViewColumn("Créateur", Gtk.CellRendererText(), text=COL_CREATEUR)
+        colonne.set_resizable(True)
+        colonne.set_sort_column_id(COL_CREATEUR)
+        self.vue.append_column(colonne)
+        rendu_dossier = Gtk.CellRendererText()
+
+        colonne = Gtk.TreeViewColumn("Dossier", rendu_dossier)
+        colonne.set_cell_data_func(rendu_dossier, self.afficher_dossier)
+        colonne.set_resizable(True)
+        colonne.set_sort_column_id(COL_NOM)
+        self.vue.append_column(colonne)
+
+        defilement = Gtk.ScrolledWindow()
+        defilement.add(self.vue)
+
+        # Barre de filtre
+        barre_filtre = Gtk.Box(spacing=6, margin=6)
+        self.champ_recherche = Gtk.SearchEntry()
+        self.champ_recherche.set_placeholder_text(
+            "Mot-clé (titre, créateur, catégorie, dossier…)"
+        )
+        self.champ_recherche.set_hexpand(True)
+        self.champ_recherche.connect("search-changed", self.on_filtre_change)
+        self.selecteur_categories = SelecteurMultiple(
+            "Toutes les catégories", "catégories", self.on_filtre_change
+        )
+        self.selecteur_etats = SelecteurMultiple(
+            "Tous les états", "états", self.on_filtre_change
+        )
+        self.selecteur_etats.definir_options(OPTIONS_ETATS)
+        self.label_compteur = Gtk.Label(label="")
+        barre_filtre.pack_start(self.champ_recherche, True, True, 0)
+        barre_filtre.pack_start(self.selecteur_categories, False, False, 0)
+        barre_filtre.pack_start(self.selecteur_etats, False, False, 0)
+        barre_filtre.pack_start(self.label_compteur, False, False, 6)
+
+        # Barre d'actions
+        barre = Gtk.Box(spacing=6, margin=6)
+        bouton = Gtk.Button(label="Déplacer vers le stock (un lien reste dans Community)")
+        bouton.connect("clicked", self.on_deplacer_selection)
+        barre.pack_start(bouton, False, False, 0)
+
+        boite = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        boite.pack_start(barre_filtre, False, False, 0)
+        boite.pack_start(barre, False, False, 0)
+        boite.pack_start(defilement, True, True, 0)
+        return boite
+
+    def afficher_dossier(self, colonne, rendu, modele, repere, donnees=None):
+        nom = modele.get_value(repere, COL_NOM) or ""
+        rendu.set_property("text", nom.split("/")[-1])
+
+    # ----- Zoom des images -----
+    def charger_grande_image(self, chemin_mod):
+        image = miniatures.trouver_miniature(chemin_mod, grande=True)
+        if not image:
+            return None
+        if image not in self.cache_grandes:
+            pixbuf = None
+            try:
+                infos = GdkPixbuf.Pixbuf.get_file_info(image)
+                if infos and infos[1] > 0 and infos[2] > 0:
+                    largeur, hauteur = infos[1], infos[2]
+                    facteur = min(
+                        2.0, ZOOM_MAX_LARGEUR / largeur, ZOOM_MAX_HAUTEUR / hauteur
+                    )
+                    pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(
+                        image, max(1, int(largeur * facteur)),
+                        max(1, int(hauteur * facteur)), True,
+                    )
+            except Exception:
+                pixbuf = None
+            self.cache_grandes[image] = pixbuf
+        return self.cache_grandes[image]
+
+    def on_souris_bouge(self, vue, evenement):
+        if self.mode_zoom() not in ("Survol", "Les deux"):
+            return False
+        resultat = vue.get_path_at_pos(int(evenement.x), int(evenement.y))
+        cible = None
+        if resultat is not None and resultat[1].get_title() == "Image":
+            cible = resultat[0].to_string()
+        self.position_survol = (evenement.x_root, evenement.y_root)
+        if cible == self.cible_survol:
+            return False
+        self.annuler_survol()
+        self.cible_survol = cible
+        if cible is not None:
+            self.minuteur_survol = GLib.timeout_add(
+                int(self.delai_zoom() * 1000), self.afficher_survol, cible
+            )
+        return False
+
+    def on_souris_sort(self, vue, evenement):
+        self.annuler_survol()
+        self.cible_survol = None
+        return False
+
+    def annuler_survol(self):
+        if self.minuteur_survol is not None:
+            GLib.source_remove(self.minuteur_survol)
+            self.minuteur_survol = None
+        self.cacher_popup()
+
+    def cacher_popup(self):
+        if self.popup_zoom is not None:
+            self.popup_zoom.destroy()
+            self.popup_zoom = None
+
+    def afficher_survol(self, cible):
+        self.minuteur_survol = None
+        self.cacher_popup()
+        try:
+            repere = self.repere_depuis_chemin(Gtk.TreePath.new_from_string(cible))
+        except Exception:
+            return False
+        pixbuf = self.charger_grande_image(
+            self.magasin.get_value(repere, COL_CHEMIN)
+        )
+        if pixbuf is None:
+            return False
+        popup = Gtk.Window(type=Gtk.WindowType.POPUP)
+        popup.add(Gtk.Image.new_from_pixbuf(pixbuf))
+        x, y = int(self.position_survol[0]), int(self.position_survol[1])
+        largeur, hauteur = pixbuf.get_width(), pixbuf.get_height()
+        ecran = Gdk.Display.get_default().get_monitor_at_point(x, y).get_geometry()
+        pos_x = x + 20
+        if pos_x + largeur > ecran.x + ecran.width:
+            pos_x = max(ecran.x, x - largeur - 20)
+        pos_y = y + 20
+        if pos_y + hauteur > ecran.y + ecran.height:
+            pos_y = max(ecran.y, y - hauteur - 20)
+        popup.move(pos_x, pos_y)
+        popup.show_all()
+        self.popup_zoom = popup
+        return False
+
+    def on_ligne_activee(self, vue, chemin, colonne):
+        if colonne.get_title() != "Image":
+            return
+        if self.mode_zoom() not in ("Double-clic", "Les deux"):
+            return
+        repere = self.repere_depuis_chemin(chemin)
+        titre = self.magasin.get_value(repere, COL_TITRE)
+        pixbuf = self.charger_grande_image(
+            self.magasin.get_value(repere, COL_CHEMIN)
+        )
+        if pixbuf is None:
+            self.afficher_info("Ce mod n'a pas d'image.")
+            return
+        fenetre = Gtk.Window(title=titre, transient_for=self)
+        fenetre.set_resizable(False)
+        fenetre.set_position(Gtk.WindowPosition.CENTER_ON_PARENT)
+        zone = Gtk.EventBox()
+        zone.add(Gtk.Image.new_from_pixbuf(pixbuf))
+        zone.connect("button-press-event", lambda *arguments: fenetre.destroy())
+        fenetre.connect(
+            "key-press-event",
+            lambda fen, evt: fen.destroy() if evt.keyval == Gdk.KEY_Escape else False,
+        )
+        fenetre.add(zone)
+        fenetre.show_all()
+
+    # ----- Clic droit : mods non déplaçables -----
+    def on_clic_vue(self, vue, evenement):
+        self.annuler_survol()
+        self.cible_survol = None
+        if evenement.button != 3:
+            return False
+        resultat = vue.get_path_at_pos(int(evenement.x), int(evenement.y))
+        if resultat is None:
+            return True
+        selection = vue.get_selection()
+        if not selection.path_is_selected(resultat[0]):
+            selection.unselect_all()
+            selection.select_path(resultat[0])
+        modele, chemins = selection.get_selected_rows()
+        reperes = [self.repere_depuis_chemin(chemin) for chemin in chemins]
+        if not reperes:
+            return True
+        premier_protege = self.magasin.get_value(reperes[0], COL_PROTEGE)
+        menu = Gtk.Menu()
+        if premier_protege:
+            element = Gtk.MenuItem(label="Rendre déplaçable")
+            element.connect("activate", lambda *a: self.definir_protection(reperes, False))
+        else:
+            element = Gtk.MenuItem(label="Rendre non déplaçable")
+            element.connect("activate", lambda *a: self.definir_protection(reperes, True))
+        menu.append(element)
+        menu.show_all()
+        menu.popup_at_pointer(evenement)
+        return True
+
+    def definir_protection(self, reperes, protege):
+        noms = [self.magasin.get_value(r, COL_NOM) for r in reperes]
+        protection.definir(noms, protege)
+        for repere in reperes:
+            etat = self.magasin.get_value(repere, COL_ETAT)
+            self.magasin.set_value(repere, COL_PROTEGE, protege)
+            self.magasin.set_value(repere, COL_ETAT_AFF, etat_affiche(etat, protege))
+        self.maj_compteur()
+
+    # ----- Filtre -----
+    def est_visible(self, modele, repere, donnees=None):
+        if self.cat_sel:
+            if modele.get_value(repere, COL_CAT) not in self.cat_sel:
+                return False
+        if self.etat_sel:
+            etat = modele.get_value(repere, COL_ETAT) or ""
+            correspond = False
+            for option in self.etat_sel:
+                if option == "Non déplaçables":
+                    correspond = correspond or bool(modele.get_value(repere, COL_PROTEGE))
+                else:
+                    correspond = correspond or LIBELLES_ETAT.get(etat) == option
+            if not correspond:
+                return False
+        mots = self.texte_filtre.split()
+        if mots:
+            texte = " ".join(
+                (modele.get_value(repere, colonne) or "")
+                for colonne in (COL_TITRE, COL_CAT, COL_CREATEUR, COL_NOM)
+            ).casefold()
+            for mot in mots:
+                if mot not in texte:
+                    return False
+        return True
+
+    def on_filtre_change(self, *arguments):
+        if self.maj_en_cours:
+            return
+        self.annuler_survol()
+        self.texte_filtre = self.champ_recherche.get_text().strip().casefold()
+        self.cat_sel = set(self.selecteur_categories.choisis)
+        self.etat_sel = set(self.selecteur_etats.choisis)
+        self.filtre.refilter()
+        self.maj_compteur()
+
+    def maj_compteur(self):
+        self.label_compteur.set_text(
+            str(len(self.tri)) + " / " + str(len(self.magasin)) + " mods"
+        )
+
+    def maj_options_categories(self):
+        noms = sorted((ligne[0] for ligne in self.categories), key=str.casefold)
+        self.selecteur_categories.definir_options(noms)
+        self.on_filtre_change()
+
+    def repere_depuis_chemin(self, chemin):
+        # Chemin affiché (tri) -> repère dans le magasin d'origine.
+        repere = self.tri.get_iter(chemin)
+        repere = self.tri.convert_iter_to_child_iter(repere)
+        return self.filtre.convert_iter_to_child_iter(repere)
+
+    # ----- Chargement des données -----
+    def charger_image(self, chemin_mod):
+        image = miniatures.trouver_miniature(chemin_mod)
+        if not image:
+            return None
+        if image not in self.cache_images:
+            try:
+                self.cache_images[image] = GdkPixbuf.Pixbuf.new_from_file_at_scale(
+                    image, LARGEUR_IMAGE, HAUTEUR_IMAGE, True
+                )
+            except Exception:
+                self.cache_images[image] = None
+        return self.cache_images[image]
+
+    def ajouter_categorie(self, nom):
+        existantes = [ligne[0] for ligne in self.categories]
+        if nom not in existantes:
+            self.categories.append([nom])
+
+    def recharger(self):
+        self.annuler_survol()
+        self.magasin.clear()
+        self.categories.clear()
+        for nom in CATEGORIES_DE_BASE:
+            self.categories.append([nom])
+        donnees_protection = protection.charger()
+        for m in moteur.lister_mods():
+            protege = protection.est_protege(m["nom"], donnees_protection)
+            self.magasin.append([
+                m["etat"].startswith("actif"),
+                m["titre"], m["categorie"], m["etat"], m["createur"], m["nom"],
+                self.charger_image(m["chemin"]), m["chemin"],
+                etat_affiche(m["etat"], protege), protege,
+            ])
+            self.ajouter_categorie(m["categorie"])
+        self.maj_options_categories()
+
+    # ----- Actions -----
+    def definir_etat(self, repere, etat, actif):
+        protege = self.magasin.get_value(repere, COL_PROTEGE)
+        self.magasin.set_value(repere, COL_ETAT, etat)
+        self.magasin.set_value(repere, COL_ACTIF, actif)
+        self.magasin.set_value(repere, COL_ETAT_AFF, etat_affiche(etat, protege))
+
+    def on_categorie_modifiee(self, rendu, chemin, nouveau_texte):
+        nouvelle = nouveau_texte.strip()
+        if not nouvelle:
+            return
+        repere = self.repere_depuis_chemin(chemin)
+        nom = self.magasin.get_value(repere, COL_NOM)
+        etat = self.magasin.get_value(repere, COL_ETAT)
+        if nouvelle == self.magasin.get_value(repere, COL_CAT):
+            return
+        try:
+            if "/" not in nom and etat != "actif (réel)":
+                # Mod déplacé dans le stock : on déplace vraiment son dossier.
+                liens.changer_categorie(nom, nouvelle)
+                nouvelle = liens.nom_de_dossier(nouvelle)
+            else:
+                # Mod pas encore déplacé (ou livrée interne) : on mémorise le choix.
+                choix = config.charger_categories()
+                choix[nom] = nouvelle
+                config.enregistrer_categories(choix)
+        except Exception as erreur:
+            self.afficher_erreur(str(erreur))
+            return
+        self.ajouter_categorie(nouvelle)
+        self.magasin.set_value(repere, COL_CAT, nouvelle)
+        self.maj_options_categories()
+
+    def on_case_cochee(self, rendu, chemin):
+        repere = self.repere_depuis_chemin(chemin)
+        nom = self.magasin.get_value(repere, COL_NOM)
+        titre = self.magasin.get_value(repere, COL_TITRE)
+        etat = self.magasin.get_value(repere, COL_ETAT)
+        protege = self.magasin.get_value(repere, COL_PROTEGE)
+        try:
+            if etat == "inactif":
+                liens.activer(nom)
+                self.definir_etat(repere, "actif (lien)", True)
+            elif etat == "actif (lien)":
+                liens.desactiver(nom)
+                self.definir_etat(repere, "inactif", False)
+            else:
+                if protege and not self.ignorer_protection():
+                    self.afficher_info(
+                        "« " + titre + " » est non déplaçable : il reste dans Community.\n"
+                        "Clic droit pour le rendre déplaçable, ou active la dérogation "
+                        "dans Paramètres (à tes risques et périls)."
+                    )
+                    return
+                question = (
+                    "« " + titre + " » est un vrai dossier dans Community.\n"
+                    "Le déplacer vers le stock et le désactiver ?"
+                )
+                if protege:
+                    question += (
+                        "\n\nATTENTION : ce mod est non déplaçable (installateur externe ?). "
+                        "Dérogation active : à tes risques et périls."
+                    )
+                if not self.confirmer(question):
+                    return
+                liens.desactiver(nom)
+                self.definir_etat(repere, "inactif", False)
+        except Exception as erreur:
+            self.afficher_erreur(str(erreur))
+        self.maj_compteur()
+
+    def on_deplacer_selection(self, bouton):
+        selection = self.vue.get_selection()
+        modele, chemins = selection.get_selected_rows()
+        reperes = [self.repere_depuis_chemin(chemin) for chemin in chemins]
+        a_deplacer = []
+        ignores = 0
+        proteges_inclus = 0
+        for r in reperes:
+            if self.magasin.get_value(r, COL_ETAT) != "actif (réel)":
+                continue
+            if self.magasin.get_value(r, COL_PROTEGE):
+                if not self.ignorer_protection():
+                    ignores += 1
+                    continue
+                proteges_inclus += 1
+            a_deplacer.append(r)
+        note = ""
+        if ignores:
+            note += (
+                "\n(" + str(ignores) + " mod(s) non déplaçable(s) sont ignoré(s).)"
+            )
+        if proteges_inclus:
+            note += (
+                "\n\nATTENTION : " + str(proteges_inclus) + " mod(s) non déplaçable(s) "
+                "seront déplacés (dérogation active), à tes risques et périls."
+            )
+        if not a_deplacer:
+            self.afficher_info(
+                "Aucun mod à déplacer dans la sélection : choisis des mods "
+                "« Dans Community » (Ctrl+clic ou Maj+clic pour en choisir plusieurs)."
+                + note
+            )
+            return
+        question = (
+            "Déplacer " + str(len(a_deplacer)) + " mod(s) vers le stock, "
+            "dans le dossier de leur catégorie ?\n"
+            "Un lien reste dans Community : ils restent actifs." + note
+        )
+        if not self.confirmer(question):
+            return
+        erreurs = []
+        for repere in a_deplacer:
+            nom = self.magasin.get_value(repere, COL_NOM)
+            categorie = self.magasin.get_value(repere, COL_CAT)
+            try:
+                liens.ranger_en_stock(nom, categorie)
+                self.definir_etat(repere, "actif (lien)", True)
+            except Exception as erreur:
+                erreurs.append(nom + " : " + str(erreur))
+        if erreurs:
+            self.afficher_erreur("\n".join(erreurs))
+        else:
+            self.afficher_info(str(len(a_deplacer)) + " mod(s) déplacé(s) vers le stock.")
+        self.maj_compteur()
+
+    # ----- Onglet Paramètres -----
+    def creer_onglet_parametres(self):
+        grille = Gtk.Grid(column_spacing=10, row_spacing=10, margin=20)
+        self.champ_community = self.ajouter_ligne(
+            grille, 0, "Dossier Community :", moteur.COMMUNITY, True
+        )
+        self.champ_stock = self.ajouter_ligne(
+            grille, 1, "Dossier de stockage :", moteur.STOCK, True
+        )
+        lettre = self.reglages.get("lettre_windows", "E:")
+        self.champ_lettre = self.ajouter_ligne(
+            grille, 2, "Lettre du disque sous Windows :", lettre, False
+        )
+
+        self.combo_zoom = Gtk.ComboBoxText()
+        for mode in ZOOM_MODES:
+            self.combo_zoom.append_text(mode)
+        mode = self.mode_zoom()
+        self.combo_zoom.set_active(ZOOM_MODES.index(mode) if mode in ZOOM_MODES else 2)
+        self.ajouter_widget(grille, 3, "Zoom des images :", self.combo_zoom)
+
+        ajustement = Gtk.Adjustment(
+            value=self.delai_zoom(), lower=0.5, upper=30.0,
+            step_increment=0.5, page_increment=1.0,
+        )
+        self.champ_delai = Gtk.SpinButton(adjustment=ajustement, digits=1)
+        self.ajouter_widget(
+            grille, 4, "Délai du survol (secondes) :", self.champ_delai
+        )
+
+        self.case_derogation = Gtk.CheckButton(
+            label="Ignorer l'interdiction de déplacer les mods non déplaçables "
+                  "(DANGEREUX : à tes risques et périls)"
+        )
+        self.case_derogation.set_active(self.ignorer_protection())
+        grille.attach(self.case_derogation, 0, 5, 3, 1)
+
+        bouton = Gtk.Button(label="Enregistrer")
+        bouton.connect("clicked", self.on_enregistrer)
+        grille.attach(bouton, 1, 6, 1, 1)
+        return grille
+
+    def ajouter_widget(self, grille, rang, texte, widget):
+        etiquette = Gtk.Label(label=texte, xalign=0)
+        widget.set_halign(Gtk.Align.START)
+        grille.attach(etiquette, 0, rang, 1, 1)
+        grille.attach(widget, 1, rang, 1, 1)
+
+    def ajouter_ligne(self, grille, rang, texte, valeur, parcourir):
+        etiquette = Gtk.Label(label=texte, xalign=0)
+        champ = Gtk.Entry(text=valeur)
+        champ.set_hexpand(True)
+        grille.attach(etiquette, 0, rang, 1, 1)
+        grille.attach(champ, 1, rang, 1, 1)
+        if parcourir:
+            bouton = Gtk.Button(label="Parcourir…")
+            bouton.connect("clicked", self.on_parcourir, champ)
+            grille.attach(bouton, 2, rang, 1, 1)
+        return champ
+
+    def on_parcourir(self, bouton, champ):
+        boite = Gtk.FileChooserDialog(
+            title="Choisir un dossier", transient_for=self,
+            action=Gtk.FileChooserAction.SELECT_FOLDER,
+        )
+        boite.add_buttons(
+            "Annuler", Gtk.ResponseType.CANCEL, "Choisir", Gtk.ResponseType.OK
+        )
+        boite.set_filename(champ.get_text())
+        if boite.run() == Gtk.ResponseType.OK:
+            champ.set_text(boite.get_filename())
+        boite.destroy()
+
+    def on_enregistrer(self, bouton):
+        community = self.champ_community.get_text().strip()
+        stock = self.champ_stock.get_text().strip()
+        lettre = self.champ_lettre.get_text().strip().upper()
+        for chemin in (community, stock):
+            if not os.path.isdir(chemin):
+                self.afficher_erreur("Dossier introuvable : " + chemin)
+                return
+        if not re.fullmatch(r"[A-Z]:", lettre):
+            self.afficher_erreur(
+                "La lettre du disque doit ressembler à E: (une lettre suivie de deux-points)."
+            )
+            return
+        derogation = self.case_derogation.get_active()
+        if derogation and not self.ignorer_protection():
+            avertissement = (
+                "ATTENTION : en ignorant la protection, tu pourras déplacer des mods "
+                "gérés par des installateurs externes (PMDG Operations Center, FlyByWire…).\n"
+                "Cela peut les casser ou leur faire perdre leurs mises à jour.\n\n"
+                "Continuer, à tes risques et périls ?"
+            )
+            if not self.confirmer(avertissement):
+                self.case_derogation.set_active(False)
+                return
+        reglages = {
+            "community": community,
+            "stock": stock,
+            "lettre_windows": lettre,
+            "zoom_mode": self.combo_zoom.get_active_text() or "Les deux",
+            "zoom_delai": self.champ_delai.get_value(),
+            "ignorer_protection": derogation,
+        }
+        config.enregistrer(reglages)
+        self.reglages = reglages
+        moteur.COMMUNITY = community
+        moteur.STOCK = stock
+        self.recharger()
+        self.afficher_info("Réglages enregistrés, liste rechargée.")
+
+    # ----- Boîtes de dialogue -----
+    def confirmer(self, texte):
+        boite = Gtk.MessageDialog(
+            transient_for=self, flags=0,
+            message_type=Gtk.MessageType.QUESTION,
+            buttons=Gtk.ButtonsType.YES_NO, text=texte,
+        )
+        reponse = boite.run()
+        boite.destroy()
+        return reponse == Gtk.ResponseType.YES
+
+    def afficher_erreur(self, texte):
+        boite = Gtk.MessageDialog(
+            transient_for=self, flags=0,
+            message_type=Gtk.MessageType.ERROR,
+            buttons=Gtk.ButtonsType.OK, text="Erreur",
+        )
+        boite.format_secondary_text(texte)
+        boite.run()
+        boite.destroy()
+
+    def afficher_info(self, texte):
+        boite = Gtk.MessageDialog(
+            transient_for=self, flags=0,
+            message_type=Gtk.MessageType.INFO,
+            buttons=Gtk.ButtonsType.OK, text=texte,
+        )
+        boite.run()
+        boite.destroy()
+
+
+GLib.set_prgname("msfs-addon-linker")
+GLib.set_application_name("MSFS Addon Linker")
+Gtk.Window.set_default_icon_name("msfs-addon-linker")
+fenetre = Fenetre()
+fenetre.connect("destroy", Gtk.main_quit)
+fenetre.show_all()
+Gtk.main()

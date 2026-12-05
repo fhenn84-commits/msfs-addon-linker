@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=MSFS Addon Linker
+Comment=Gérer les mods de MSFS 2020 avec des liens
+Exec=python3 /CHEMIN/VERS/msfs-addon-linker/gui.py
+Path=/CHEMIN/VERS/msfs-addon-linker
+Icon=msfs-addon-linker
+Terminal=false
+Categories=Game;Utility;
+StartupWMClass=msfs-addon-linker
