@@ -45,6 +45,7 @@ Demandes initiales encore à traiter : carte du monde pour les scenery (voir §7
 - `moteur.py` : lecture de Community et du stock, catégories automatiques, états (`actif (réel)`, `actif (lien)`, `inactif`), livrées internes PMDG, `chemins(nom)`.
 - `liens.py` : `creer_jonction`, `activer`, `desactiver`, `ranger_en_stock(nom, categorie)`, `changer_categorie`, `recreer_lien`, `destination_stock`.
 - (ajouts de `config.py`) `chercher_community()` : trouve le Community d'une installation Steam/Proton (Steam classique ou Flatpak) ; `charger()` l'utilise comme valeur par défaut, les réglages enregistrés restent prioritaires. `moteur.py` crée le stock au premier lancement si Community existe. `gui.py` : bouton « Remettre dans Community (sans lien) » (`on_remettre_selection`), qui ignore les mods déjà dans Community et les livrées internes PMDG.
+- `carte.py` : logique de la carte (aéroports de `extras/aeroports.csv`, code ICAO repéré dans le nom du mod ou son titre, positions choisies à la main dans `~/.config/addon-linker/positions.json`, conversions coordonnées <-> pixels pour une carte plate). `onglet_carte.py` : onglet « Carte » (zone de dessin GTK : zoom à la molette autour de la souris, glisser pour déplacer, grille, aéroports affichés sous 30° de large, clic accroché à un aéroport à moins de 12 pixels, champ « code ICAO ou lat, lon »). Un seul point par scenery ; seuls les mods de catégorie Scenery y figurent.
 - `config.py` : réglages dans `~/.config/addon-linker/config.json` (`community`, `stock`, `lettre_windows`, `zoom_mode`, `zoom_delai`, `ignorer_protection`) et `categories.json` (catégories choisies à la main pour les mods pas encore déplacés).
 - `protection.py` : `proteges.json` (`manuel`, `debloques`) et préfixes automatiques `pmdg-aircraft-`, `flybywire-aircraft-`, `flybywire-externaltools-`.
 - `miniatures.py` : recherche des images.
@@ -61,13 +62,15 @@ Lecture et classement de tous les mods, miniatures et zoom, filtres, activation 
 
 Ajouts du 5 décembre 2026 : bouton « Remettre dans Community » (testé sur le disque NTFS) ; prise en charge des disques Linux avec liens symboliques et détection du Community Steam/Proton (cycle ranger / désactiver / activer / remettre testé sur un faux Community en ext4, pas encore dans MSFS).
 
+Ajouts du 6 décembre 2026 : nettoyage des fichiers de test ; onglet Carte (6 scenery sur 9 placées automatiquement par code ICAO, les autres à la main ; `FBW-Field`, aéroport fictif de FlyByWire, reste à placer). Données dans `extras/` : fond de carte Natural Earth I (domaine public, réduit à 2048x1024) et liste OurAirports réduite. Piège rencontré : en cairo, `arc()` relie le point courant au début du cercle, d'où `new_path()` avant chaque rond.
+
 ## 7. Reste à faire
 - **Tester MSFS 2020 réellement installé sur un disque Linux (ext4)** avec les liens symboliques : on ne sait pas encore si MSFS les accepte sous Proton. Chercher un testeur et noter le résultat dans le README.
 - **Autres bibliothèques Steam** : `chercher_community()` ne regarde que les emplacements Steam par défaut. À faire : lire `steamapps/libraryfolders.vdf` pour trouver les bibliothèques sur d'autres disques, et ajouter un bouton « Chercher » dans les Paramètres.
 
 1. Déplacer le reste des mods par lots (en commençant par les livrées, en vérifiant dans MSFS), puis vérifier le résultat côté Windows avec le Linker.
-2. **Carte du monde pour les scenery** : les manifests n'ont pas de coordonnées ; idée : deviner le code ICAO dans le nom ou titre du mod et le situer avec la base publique OurAirports (`airports.csv`), sur une carte du monde dessinée dans GTK.
-3. Nettoyage : `/mnt/GamesStor/TestCommunity`, `/mnt/GamesStor/test_lien`, scripts de test.
+2. **Carte du monde pour les scenery** : fait le 6 décembre 2026 (voir Architecture et État). Reste : placer `FBW-Field` (coordonnées à relever dans MSFS), et peut-être plusieurs points pour une même scenery (par exemple les Seychelles) ou une carte plus détaillée pour les gros zooms.
+3. Nettoyage : fait le 6 décembre 2026.
 4. MSFS 2024 : second dossier Community, profils.
 5. Icône à revoir ; option pour limiter la recherche au titre ; dossier `_pmdg-...` visible dans le Linker de bad2000.
 

@@ -22,6 +22,7 @@ Le type de lien dépend du disque qui contient `Community` (détecté automatiqu
 - Mods non déplaçables (PMDG, FlyByWire… et choix de l'utilisateur), avec dérogation à ses risques dans les paramètres.
 - Livrées PMDG rangées à l'intérieur des dossiers `pmdg-aircraft-*-liveries` : gérées une par une.
 - Détection automatique du dossier Community d'une installation Steam/Proton (Steam classique ou Flatpak, bibliothèque Steam par défaut).
+- Onglet **Carte** : les scenery sont placées sur une carte du monde, automatiquement quand leur nom contient un code d'aéroport (ICAO), sinon à la main (clic, code ICAO ou coordonnées). Zoom à la molette, déplacement à la souris, grille de latitude/longitude, aéroports affichés quand on zoome.
 
 ## Prérequis
 
@@ -51,6 +52,11 @@ Si MSFS est installé ailleurs (autre bibliothèque Steam, autre disque), ouvre 
 
 - Disque NTFS partagé avec Windows : testé dans MSFS 2020 sous Proton, sous Windows et avec le Linker de bad2000.
 - Disque Linux (ext4) : création, désactivation, activation et retour des mods testés sur un faux dossier Community. **Pas encore testé avec MSFS lui-même** : si tu essaies, ton retour est bienvenu.
+
+## Crédits des données
+
+- Fond de carte : [Natural Earth](https://www.naturalearthdata.com) (domaine public), version réduite dans `extras/carte_monde.jpg`.
+- Aéroports : [OurAirports](https://ourairports.com/data/) (domaine public), version réduite dans `extras/aeroports.csv`.
 
 ## Avertissement
 
