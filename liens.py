@@ -26,6 +26,27 @@ def _racine_montage(chemin):
     return chemin
 
 
+def type_de_disque(chemin):
+    # Type de système de fichiers du disque qui contient ce chemin (ext4, fuseblk...).
+    racine = _racine_montage(chemin)
+    try:
+        with open("/proc/mounts", encoding="utf-8") as f:
+            for ligne in f:
+                parties = ligne.split()
+                if len(parties) < 3:
+                    continue
+                point = parties[1].replace("\\040", " ")
+                if point == racine:
+                    return parties[2]
+    except OSError:
+        pass
+    return ""
+
+
+def est_ntfs(chemin):
+    return type_de_disque(chemin) in ("fuseblk", "ntfs", "ntfs3", "ntfs-3g")
+
+
 def _donnees_jonction(cible_windows):
     substitut = ("\\??\\" + cible_windows + "\\").encode("utf-16-le")
     affiche = cible_windows.encode("utf-16-le")
@@ -47,6 +68,10 @@ def _attendre_lien(chemin, delai=2.5):
 
 
 def creer_jonction(lien, cible):
+    if not est_ntfs(os.path.dirname(lien)):
+        # Disque Linux (ext4...) : un lien symbolique ordinaire suffit.
+        os.symlink(os.path.realpath(cible), lien)
+        return
     racine = _racine_montage(cible)
     if _racine_montage(os.path.dirname(lien)) != racine:
         raise OSError("Le stock et Community doivent être sur le même disque NTFS.")

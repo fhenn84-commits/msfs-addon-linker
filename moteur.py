@@ -11,6 +11,11 @@ _reglages = config.charger()
 COMMUNITY = _reglages["community"]
 STOCK = _reglages["stock"]
 
+# Crée le stock au premier lancement (seulement si Community existe, pour ne
+# pas créer de dossier au mauvais endroit quand un disque n'est pas monté).
+if os.path.isdir(COMMUNITY):
+    os.makedirs(STOCK, exist_ok=True)
+
 # Livrées officielles PMDG : gérées par PMDG, on ne les touche pas.
 OFFICIELLE = re.compile(r"_or_")
 

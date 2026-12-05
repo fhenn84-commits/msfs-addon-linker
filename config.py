@@ -15,6 +15,12 @@ PAR_DEFAUT = {
 
 def charger():
     reglages = dict(PAR_DEFAUT)
+    trouve = chercher_community()
+    if trouve:
+        reglages["community"] = trouve
+        reglages["stock"] = os.path.join(
+            os.path.expanduser("~"), "MSFS_Addons_Stock"
+        )
     try:
         with open(FICHIER, encoding="utf-8") as f:
             reglages.update(json.load(f))
@@ -48,3 +54,22 @@ def enregistrer_categories(categories):
     os.makedirs(DOSSIER, exist_ok=True)
     with open(FICHIER_CATEGORIES, "w", encoding="utf-8") as f:
         json.dump(categories, f, indent=2, ensure_ascii=False)
+
+
+def chercher_community():
+    # Cherche le dossier Community d'une installation Steam/Proton de MSFS 2020.
+    fin = os.path.join(
+        "steamapps", "compatdata", "1250410", "pfx", "drive_c", "users",
+        "steamuser", "AppData", "Roaming", "Microsoft Flight Simulator",
+        "Packages", "Community",
+    )
+    bases = (
+        "~/.local/share/Steam",
+        "~/.steam/steam",
+        "~/.var/app/com.valvesoftware.Steam/data/Steam",
+    )
+    for base in bases:
+        chemin = os.path.join(os.path.expanduser(base), fin)
+        if os.path.isdir(chemin):
+            return chemin
+    return None
