@@ -48,7 +48,7 @@ Demandes initiales encore à traiter : carte du monde pour les scenery (voir §7
 - `config.py` : réglages dans `~/.config/addon-linker/config.json` (`community`, `stock`, `lettre_windows`, `zoom_mode`, `zoom_delai`, `ignorer_protection`) et `categories.json` (catégories choisies à la main pour les mods pas encore déplacés).
 - `protection.py` : `proteges.json` (`manuel`, `debloques`) et préfixes automatiques `pmdg-aircraft-`, `flybywire-aircraft-`, `flybywire-externaltools-`.
 - `miniatures.py` : recherche des images.
-- Scripts de diagnostic (peuvent être supprimés) : `scan_mods.py`, `scan_etranges.py`, `test_jonction.py`.
+- Les anciens scripts de diagnostic (`scan_mods.py`, `scan_etranges.py`, `test_jonction.py`) ont été supprimés du dépôt le 6 décembre 2026.
 - `extras/` : lanceur `.desktop` (modèle) et icône SVG.
 
 Organisation du stock : `STOCK/<Catégorie>/<mod>` ; livrées internes PMDG : `STOCK/_<paquet>/<livrée>`. Changer la catégorie d'un mod déplacé déplace son dossier et recrée sa jonction.
