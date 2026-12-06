@@ -12,7 +12,7 @@ Demandes initiales encore à traiter : carte du monde pour les scenery (voir §7
 
 - Francophone, débutant en code : expliquer simplement.
 - Avancer étape par étape, UNE étape à la fois. Pour chaque outil à utiliser, dire où le télécharger et comment l'installer sous Linux (apt de préférence).
-- Il édite avec `xed` (éditeur de Linux Mint) en collant le code, lance avec `python3 ~/addon-linker/gui.py` ou le lanceur du menu, et colle les sorties du terminal ou des captures d'écran.
+- Il édite avec `xed` (éditeur de Linux Mint) en collant le code, lance avec `python3 ~/Projets/addon-linker/gui.py` ou le lanceur du menu, et colle les sorties du terminal ou des captures d'écran.
 - Son crédit d'utilisation est limité : réponses courtes ; ne pas redonner un fichier entier quand une modification ciblée suffit (indiquer le texte exact à chercher et son remplacement) ; ne pas résumer la conversation ; demander à voir un fichier du dépôt plutôt que de le deviner.
 - Il aime avoir des tests concrets à faire après chaque étape.
 
