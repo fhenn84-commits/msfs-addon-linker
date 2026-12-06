@@ -35,7 +35,7 @@ Le type de lien dépend du disque qui contient `Community` (détecté automatiqu
 ## Lancement
 
 ```
-git clone https://github.com/fhenn84-commits/msfs-addon-linker.git
+git clone https://github.com/iky-tg/msfs-addon-linker.git
 cd msfs-addon-linker
 python3 gui.py
 ```
